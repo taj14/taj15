@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="ar">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>اختيار طالب عشوائي من الكاميرا</title>
+<style>
+  body{font-family:system-ui,Segoe UI,Arial;display:flex;flex-direction:column;align-items:center;padding:12px;}
+  video,canvas{border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,0.15);}
+  #container{position:relative;display:inline-block;}
+  #overlay{position:absolute;left:0;top:0;}
+  .controls{margin-top:10px;display:flex;gap:8px;align-items:center;}
+  button{padding:8px 12px;border-radius:8px;border:1px solid #ccc;background:#fff;cursor:pointer;}
+  #log{margin-top:10px;min-height:22px;}
+  .box-label{position:absolute;padding:2px 6px;background:rgba(0,0,0,0.6);color:white;border-radius:4px;font-size:12px}
+</style>
+</head>
+<body>
+  <h2>اختيار طالب عشوائي — افتح الكاميرا</h2>
+  <div id="container">
+    <video id="video" autoplay playsinline width="640" height="480"></video>
+    <canvas id="overlay" width="640" height="480"></canvas>
+  </div>
+
+  <div class="controls">
+    <button id="snap">التقاط صورة الآن</button>
+    <button id="pick">Pick Random</button>
+    <button id="clear">مسح</button>
+    <label style="margin-left:8px">اسماء مفصولة بفواصل:
+      <input id="names" placeholder="أدخل أسماء الطلبة بالترتيب (اختياري)" style="width:260px;margin-left:6px"/>
+    </label>
+  </div>
+
+  <div id="log"></div>
+
+<script>
+(async function(){
+  const video = document.getElementById('video');
+  const canvas = document.getElementById('overlay');
+  const ctx = canvas.getContext('2d');
+  const snapBtn = document.getElementById('snap');
+  const pickBtn = document.getElementById('pick');
+  const clearBtn = document.getElementById('clear');
+  const log = document.getElementById('log');
+  const namesInput = document.getElementById('names');
+
+  // تشغيل الكاميرا
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { width:640, height:480 }, audio:false });
+    video.srcObject = stream;
+  } catch (e) {
+    log.textContent = 'خطأ في الوصول للكاميرا: ' + e.message;
+    return;
+  }
+
+  // قائمة الوجوه المكتشفة
+  let detections = [];
+
+  // دالة رسم المربعات
+  function drawBoxes() {
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    detections.forEach((d,i) => {
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = d.selected ? 'lime' : 'aqua';
+      ctx.strokeRect(d.box.x, d.box.y, d.box.width, d.box.height);
+      ctx.font = '16px sans-serif';
+      ctx.fillStyle = d.selected ? 'lime' : 'aqua';
+      const label = d.label || `#${i+1}`;
+      ctx.fillText(label, d.box.x + 6, d.box.y + 18);
+    });
+  }
+
+  // محاولة استخدام واجهة FaceDetector (Chromium-based)
+  const hasFaceDetector = ('FaceDetector' in window);
+  if (!hasFaceDetector) {
+    log.innerHTML = 'ملاحظة: كشف الوجوه غير مدعوم في هذا المتصفح. يمكنك التقاط صورة ثم تحديد مواقع يدويًا بالنقر على الصورة.';
+  }
+
+  // التقاط صورة وتحليلها
+  async function captureAndDetect() {
+    const tmp = document.createElement('canvas');
+    tmp.width = video.videoWidth || 640;
+    tmp.height = video.videoHeight || 480;
+    const tctx = tmp.getContext('2d');
+    tctx.drawImage(video, 0, 0, tmp.width, tmp.height);
+    const img = tmp;
+
+    if (hasFaceDetector) {
+      try {
+        const fd = new FaceDetector({ fastMode: true, maxDetectedFaces: 20 });
+        const faces = await fd.detect(img);
+        detections = faces.map((f, idx) => {
+          const r = f.boundingBox;
+          return { box: { x: r.x, y: r.y, width: r.width, height: r.height }, selected:false, label:`طالب ${idx+1}` };
+        });
+        if (detections.length === 0) log.textContent = 'لم يتم اكتشاف وجوه. حاول تقريب الكاميرا أو اضاءة أفضل.';
+        else log.textContent = `اكتشف ${detections.length} وجه(وجوه). اضغط Pick Random للاختيار.`;
+      } catch (err) {
+        log.textContent = 'فشل كشف الوجوه: ' + err.message;
+      }
+    } else {
+      // fallback: عرض الصورة كخريطة وننتظر نقرات لتحديد مواقع
+      // نرسم صورة على الكانفاس ونوفر إرشادًا للنقر لتحديد كل طالب
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      detections = []; // سيتم ملؤها عند النقر
+      log.textContent = 'انقر فوق أماكن وجوه الطلاب لتسجيلهم، ثم اضغط Pick Random.';
+    }
+    drawBoxes();
+  }
+
+  snapBtn.addEventListener('click', captureAndDetect);
+
+  // النقر لإضافة صندوق يدويًا على fallback
+  canvas.addEventListener('click', (ev) => {
+    if (hasFaceDetector) return; // لا نحتاج للنقر إن كانت الواجهة متاحة
+    const rect = canvas.getBoundingClientRect();
+    const x = ev.clientX - rect.left;
+    const y = ev.clientY - rect.top;
+    const w = 80, h = 100;
+    const idx = detections.length + 1;
+    detections.push({ box: { x: x - w/2, y: y - h/2, width: w, height: h }, selected:false, label:`طالب ${idx}` });
+    drawBoxes();
+    log.textContent = `تم إضافة طالب ${idx}. إجمالي: ${detections.length}`;
+  });
+
+  // اختيار عشوائي
+  pickBtn.addEventListener('click', () => {
+    if (detections.length === 0) { log.textContent = 'لا يوجد أي طالب مُسجّل. اضغط التقاط صورة أو انقر لتسجيل وجوه.'; return; }
+    // تفريغ أي اختيار سابق
+    detections.forEach(d => d.selected = false);
+    const chosenIndex = Math.floor(Math.random() * detections.length);
+    detections[chosenIndex].selected = true;
+
+    // استخدام أسماء مدخلة (إذا وُجدت) بدلاً من تسميات افتراضية
+    const rawNames = namesInput.value.trim();
+    if (rawNames) {
+      const arr = rawNames.split(',').map(s => s.trim()).filter(Boolean);
+      if (arr.length >= detections.length) {
+        detections.forEach((d,i) => d.label = arr[i] || d.label);
+      } else {
+        // لو أسماء أقل من عدد الوجوه، نعيّن فقط للذي اختير إن وُجد
+        detections[chosenIndex].label = arr[chosenIndex] || detections[chosenIndex].label;
+      }
+    }
+
+    drawBoxes();
+    const winner = detections[chosenIndex].label || `طالب ${chosenIndex+1}`;
+    log.innerHTML = `<b>المختار:</b> ${winner}`;
+    // نُعلن صوتياً اسم الطالب (إن أمكن)
+    if ('speechSynthesis' in window) {
+      const ut = new SpeechSynthesisUtterance(winner);
+      ut.lang = 'ar-SA';
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(ut);
+    }
+  });
+
+  clearBtn.addEventListener('click', () => { detections = []; ctx.clearRect(0,0,canvas.width,canvas.height); log.textContent='تم المسح.'; });
+
+  // تحديث عرض المربعات بشكل دوري (للمرئيات)
+  setInterval(drawBoxes, 200);
+})();
+</script>
+</body>
+</html>
